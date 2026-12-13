@@ -113,4 +113,74 @@ def test_run_log_records_correct_counts(tmp_path):
     con.close()
 
     assert log == (2, 1, 1)
+    assert log[0] == log[1] + log[2] 
+def test_clean_table_has_new_columns_and_hides_pii(tmp_path):
+    csv_path = tmp_path / "tickets_schema.csv"
+    db_path = tmp_path / "schema_test.duckdb"
+
+    df = pd.DataFrame(
+        [
+            {
+                "TICKET_ID": "T-3001",
+                "CREATED_AT": "2026-10-06 09:00:00+05:30",
+                "RESOLVED_AT": "2026-10-06 11:00:00+05:30",
+                "CLOSED_AT": "2026-10-06 12:00:00+05:30",
+                "STATUS": "CLOSED",
+                "ISSUE_GROUP": "NET_DOWN",
+                "REGION": "North",
+                "CUST_ID": "C-501",
+                "VIA": "web",
+                "PLAN": "Premium",
+                "SLA_HOURS": 24,
+                "CUST_NAME": "Meera Rao",
+                "PHONE": "9000000001",
+            }
+        ]
+    )
+    df.to_csv(csv_path, index=False)
+
+    process_and_quarantine(
+        db_path=str(db_path),
+        file_path=str(csv_path),
+        is_october_2026=True,
+    )
+
+    con = duckdb.connect(str(db_path))
+    clean_cols = [col[0].upper() for col in con.execute("DESCRIBE stg_tickets_clean").fetchall()]
+    con.close()
+
+    for col in ["CUST_ID", "VIA", "PLAN", "SLA_HOURS"]:
+        assert col in clean_cols
+    assert "CUST_NAME" not in clean_cols
+    assert "PHONE" not in clean_cols
+
+
+def test_run_log_balances_read_loaded_and_set_aside(tmp_path):
+    csv_path = tmp_path / "balance_tickets.csv"
+    db_path = tmp_path / "balance_test.duckdb"
+
+    rows = []
+    for i, created in enumerate(["2026-11-02 10:00:00", "2026-11-02 11:00:00", "2026-11-02 12:00:00", ""]):
+        rows.append(
+            {
+                "TICKET_ID": "T-400" + str(i),
+                "CREATED_AT": created,
+                "RESOLVED_AT": "2026-11-02 15:00:00",
+                "STATUS": "RESOLVED",
+                "ISSUE_GROUP": "NET_DOWN",
+                "REGION": "KOCHI",
+            }
+        )
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+
+    process_and_quarantine(
+        db_path=str(db_path),
+        file_path=str(csv_path),
+    )
+
+    con = duckdb.connect(str(db_path))
+    log = con.execute("SELECT rows_read, rows_loaded, rows_set_aside FROM etl_run_log").fetchone()
+    con.close()
+
+    assert log == (4, 3, 1)
     assert log[0] == log[1] + log[2]
